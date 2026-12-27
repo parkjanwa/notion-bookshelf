@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>내 책장</title>
+<style>
+  :root {
+    --bg: #ffffff; --ink: #37352f; --muted: #8a877f; --line: #e6e3dc;
+    --board: #d9c7a8; --board-edge: #bfa882; --row: 236px; --board-h: 12px; --gap: 22px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #191919; --ink: #e8e6e1; --muted: #9b9891; --line: #333;
+            --board: #6b5a43; --board-edge: #4f4231; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px 24px 48px; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard",
+      "Noto Sans KR", "Malgun Gothic", sans-serif; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .filters input, .filters select, .filters button {
+    font: inherit; font-size: 13px; color: var(--ink); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  .filters input { flex: 1 1 200px; min-width: 160px; }
+  .filters button { cursor: pointer; }
+  .count { margin: 10px 2px 0; font-size: 12px; color: var(--muted); }
+  .year { display: flex; justify-content: space-between; align-items: baseline;
+    margin: 28px 2px 10px; }
+  .year h2 { margin: 0; font-size: 20px; font-weight: 700; }
+  .year span { font-size: 12px; color: var(--muted); }
+  .shelf { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 1px;
+    row-gap: calc(var(--board-h) + var(--gap)); padding: 0 10px;
+    background: repeating-linear-gradient(to bottom,
+      transparent 0, transparent var(--row),
+      var(--board) var(--row), var(--board) calc(var(--row) + var(--board-h) - 3px),
+      var(--board-edge) calc(var(--row) + var(--board-h) - 3px),
+      var(--board-edge) calc(var(--row) + var(--board-h)),
+      transparent calc(var(--row) + var(--board-h)),
+      transparent calc(var(--row) + var(--board-h) + var(--gap)));
+    padding-bottom: var(--board-h); }
+  .slot { height: var(--row); display: flex; align-items: flex-end; }
+  .book { position: relative; display: block; border-radius: 2px; overflow: hidden;
+    text-decoration: none; cursor: pointer; transform-origin: bottom center;
+    transition: transform .15s ease, box-shadow .15s ease;
+    box-shadow: inset -2px 0 3px rgba(0,0,0,.18), inset 1px 0 1px rgba(255,255,255,.25); }
+  .book:hover, .book:focus-visible { transform: translateY(-10px);
+    box-shadow: 0 8px 14px rgba(0,0,0,.25); outline: none; z-index: 2; }
+  .book img { width: 100%; height: 100%; display: block; object-fit: fill; }
+  .book .label { position: absolute; inset: 6px 0; display: flex; align-items: center;
+    justify-content: flex-start; writing-mode: vertical-rl; text-orientation: mixed;
+    font-size: 11px; line-height: 1.1; font-weight: 600; letter-spacing: .02em;
+    overflow: hidden; white-space: nowrap; padding: 2px 0; width: 100%; }
+  .book .label span { margin: 0 auto; overflow: hidden; text-overflow: ellipsis; max-height: 100%; }
+  .tip { position: fixed; z-index: 10; max-width: 260px; padding: 10px 12px;
+    background: var(--ink); color: var(--bg); border-radius: 8px; font-size: 12px;
+    line-height: 1.5; pointer-events: none; opacity: 0; transition: opacity .1s; }
+  .tip.on { opacity: 1; }
+  .tip b { display: block; font-size: 13px; }
+  .tip i { font-style: normal; opacity: .75; }
+  .msg { margin: 40px 0; text-align: center; color: var(--muted); font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="filters">
+  <input id="q" type="search" placeholder="책 제목 · 저자 검색">
+  <select id="fYear"><option value="">모든 연도</option></select>
+  <select id="fGenre"><option value="">모든 분야</option></select>
+  <select id="fStatus"><option value="">모든 상태</option></select>
+  <button id="reset" type="button">초기화</button>
+</div>
+<div class="count" id="count"></div>
+<div id="shelves"><p class="msg">책장을 불러오는 중…</p></div>
+<div class="tip" id="tip"></div>
+
+<script>
+// ── 설정 ─────────────────────────────────────────────
+const SCALE = 1.0;            // 1mm 를 몇 px 로 그릴지
+const DEFAULT_THICKNESS = 20; // 두께(mm)가 비어 있을 때
+const DEFAULT_HEIGHT = 205;   // 높이(mm)가 비어 있을 때
+const MAX_HEIGHT_PX = 236;    // 선반 한 칸 높이 (CSS --row 와 같게)
+const NO_DATE_LABEL = '읽는 중 · 예정';
+// ────────────────────────────────────────────────────
+
+const $ = (id) => document.getElementById(id);
+let BOOKS = [];
+
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g,
+  (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function hash(str) {
+  let h = 0;
+  for (const ch of str) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return h;
+}
+// 책등 이미지가 없을 때 쓰는 단색 책등 (제목마다 고정된 색)
+function fallbackColor(title) {
+  const h = hash(title);
+  const hue = h % 360, sat = 28 + (h >>> 9) % 30, light = 32 + (h >>> 16) % 40;
+  return { bg: `hsl(${hue} ${sat}% ${light}%)`, fg: light > 58 ? '#2b2a27' : '#f7f5f0' };
+}
+const yearOf = (b) => (b.finished ? b.finished.slice(0, 4) : NO_DATE_LABEL);
+
+function size(b) {
+  const w = Math.max(8, Math.round((b.thickness || DEFAULT_THICKNESS) * SCALE));
+  const h = Math.min(MAX_HEIGHT_PX, Math.round((b.height || DEFAULT_HEIGHT) * SCALE));
+  return { w, h };
+}
+
+function bookEl(b) {
+  const { w, h } = size(b);
+  const a = document.createElement('a');
+  a.className = 'book';
+  a.href = b.url; a.target = '_blank'; a.rel = 'noopener';
+  a.style.width = w + 'px'; a.style.height = h + 'px';
+  a.setAttribute('aria-label', `${b.title} — ${b.author}`);
+  a.dataset.id = b.id;
+
+  const drawFallback = () => {
+    const c = fallbackColor(b.title);
+    a.style.background = c.bg; a.style.color = c.fg;
+    a.innerHTML = `<div class="label"><span>${esc(b.title)}</span></div>`;
+  };
+  if (b.spine) {
+    const img = new Image();
+    img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+    img.onerror = drawFallback;
+    img.src = b.spine;
+    a.appendChild(img);
+  } else drawFallback();
+
+  const slot = document.createElement('div');
+  slot.className = 'slot';
+  slot.appendChild(a);
+  return slot;
+}
+
+function fillSelect(sel, values) {
+  for (const v of values) {
+    const o = document.createElement('option');
+    o.value = v; o.textContent = v; sel.appendChild(o);
+  }
+}
+
+function render() {
+  const q = $('q').value.trim().toLowerCase();
+  const fy = $('fYear').value, fg = $('fGenre').value, fs = $('fStatus').value;
+  const list = BOOKS.filter((b) =>
+    (!q || (b.title + ' ' + b.author).toLowerCase().includes(q)) &&
+    (!fy || yearOf(b) === fy) &&
+    (!fg || b.genres.includes(fg)) &&
+    (!fs || b.status === fs));
+
+  $('count').textContent = `${list.length}권 / 전체 ${BOOKS.length}권`;
+  const root = $('shelves');
+  root.innerHTML = '';
+  if (!list.length) { root.innerHTML = '<p class="msg">조건에 맞는 책이 없어요.</p>'; return; }
+
+  const groups = new Map();
+  for (const b of list) {
+    const y = yearOf(b);
+    if (!groups.has(y)) groups.set(y, []);
+    groups.get(y).push(b);
+  }
+  // 최근 연도가 위, 완독일 없는 책은 맨 위
+  const keys = [...groups.keys()].sort((a, b) =>
+    a === NO_DATE_LABEL ? -1 : b === NO_DATE_LABEL ? 1 : b.localeCompare(a));
+
+  for (const y of keys) {
+    const books = groups.get(y).sort((a, b) =>
+      (a.finished || a.started || '').localeCompare(b.finished || b.started || ''));
+    const head = document.createElement('div');
+    head.className = 'year';
+    head.innerHTML = `<h2>${esc(y)}</h2><span>${books.length}권</span>`;
+    const shelf = document.createElement('div');
+    shelf.className = 'shelf';
+    for (const b of books) shelf.appendChild(bookEl(b));
+    root.append(head, shelf);
+  }
+}
+
+// 툴팁
+const tip = $('tip');
+const byId = () => new Map(BOOKS.map((b) => [b.id, b]));
+let index = new Map();
+document.addEventListener('mouseover', (e) => {
+  const el = e.target.closest('.book');
+  if (!el) return;
+  const b = index.get(el.dataset.id);
+  if (!b) return;
+  const date = b.finished ? `완독 ${b.finished}` : b.status;
+  tip.innerHTML = `<b>${esc(b.title)}</b><i>${esc(b.author)}${b.author && date ? ' · ' : ''}${esc(date)}</i>` +
+    (b.review ? `<div style="margin-top:6px">${esc(b.review)}</div>` : '');
+  tip.classList.add('on');
+});
+document.addEventListener('mousemove', (e) => {
+  if (!tip.classList.contains('on')) return;
+  const pad = 14, r = tip.getBoundingClientRect();
+  let x = e.clientX + pad, y = e.clientY + pad;
+  if (x + r.width > innerWidth - 8) x = e.clientX - r.width - pad;
+  if (y + r.height > innerHeight - 8) y = e.clientY - r.height - pad;
+  tip.style.left = Math.max(8, x) + 'px'; tip.style.top = Math.max(8, y) + 'px';
+});
+document.addEventListener('mouseout', (e) => {
+  if (e.target.closest('.book')) tip.classList.remove('on');
+});
+
+for (const id of ['q', 'fYear', 'fGenre', 'fStatus']) $(id).addEventListener('input', render);
+$('reset').addEventListener('click', () => {
+  $('q').value = ''; $('fYear').value = ''; $('fGenre').value = ''; $('fStatus').value = '';
+  render();
+});
+
+(async function init() {
+  try {
+    const r = await fetch('/api/books');
+    const data = await r.json();
+    if (!r.ok) throw new Error([data.error, data.hint].filter(Boolean).join(' '));
+    BOOKS = data.books.filter((b) => b.title);
+    index = byId();
+    const years = [...new Set(BOOKS.map(yearOf))].sort((a, b) =>
+      a === NO_DATE_LABEL ? 1 : b === NO_DATE_LABEL ? -1 : b.localeCompare(a));
+    fillSelect($('fYear'), years);
+    fillSelect($('fGenre'), [...new Set(BOOKS.flatMap((b) => b.genres))].sort((a, b) => a.localeCompare(b, 'ko')));
+    fillSelect($('fStatus'), [...new Set(BOOKS.map((b) => b.status).filter(Boolean))]);
+    render();
+  } catch (e) {
+    $('shelves').innerHTML = `<p class="msg">책장을 불러오지 못했어요.<br>${esc(e.message)}</p>`;
+  }
+})();
+</script>
+</body>
+</html>
