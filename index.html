@@ -74,11 +74,10 @@
 
 <script>
 // ── 설정 ─────────────────────────────────────────────
-const SCALE = 1.0;            // 1mm 를 몇 px 로 그릴지
+const SCALE = 0.92;           // 1mm 를 몇 px 로 그릴지
 const DEFAULT_THICKNESS = 20; // 두께(mm)가 비어 있을 때
 const DEFAULT_HEIGHT = 205;   // 높이(mm)가 비어 있을 때
 const MAX_HEIGHT_PX = 236;    // 선반 한 칸 높이 (CSS --row 와 같게)
-const NO_DATE_LABEL = '읽는 중 · 예정';
 // ────────────────────────────────────────────────────
 
 const $ = (id) => document.getElementById(id);
@@ -98,7 +97,9 @@ function fallbackColor(title) {
   const hue = h % 360, sat = 28 + (h >>> 9) % 30, light = 32 + (h >>> 16) % 40;
   return { bg: `hsl(${hue} ${sat}% ${light}%)`, fg: light > 58 ? '#2b2a27' : '#f7f5f0' };
 }
-const yearOf = (b) => (b.finished ? b.finished.slice(0, 4) : NO_DATE_LABEL);
+// 선반은 연도로만 나눕니다: 완독일 → 독서 시작일 → 올해 순으로 연도를 정해요.
+const yearOf = (b) =>
+  (b.finished || b.started || String(new Date().getFullYear())).slice(0, 4);
 
 function size(b) {
   const w = Math.max(8, Math.round((b.thickness || DEFAULT_THICKNESS) * SCALE));
@@ -161,9 +162,8 @@ function render() {
     if (!groups.has(y)) groups.set(y, []);
     groups.get(y).push(b);
   }
-  // 최근 연도가 위, 완독일 없는 책은 맨 위
-  const keys = [...groups.keys()].sort((a, b) =>
-    a === NO_DATE_LABEL ? -1 : b === NO_DATE_LABEL ? 1 : b.localeCompare(a));
+  // 최근 연도가 위
+  const keys = [...groups.keys()].sort((a, b) => b.localeCompare(a));
 
   for (const y of keys) {
     const books = groups.get(y).sort((a, b) =>
@@ -217,8 +217,7 @@ $('reset').addEventListener('click', () => {
     if (!r.ok) throw new Error([data.error, data.hint].filter(Boolean).join(' '));
     BOOKS = data.books.filter((b) => b.title);
     index = byId();
-    const years = [...new Set(BOOKS.map(yearOf))].sort((a, b) =>
-      a === NO_DATE_LABEL ? 1 : b === NO_DATE_LABEL ? -1 : b.localeCompare(a));
+    const years = [...new Set(BOOKS.map(yearOf))].sort((a, b) => b.localeCompare(a));
     fillSelect($('fYear'), years);
     fillSelect($('fGenre'), [...new Set(BOOKS.flatMap((b) => b.genres))].sort((a, b) => a.localeCompare(b, 'ko')));
     fillSelect($('fStatus'), [...new Set(BOOKS.map((b) => b.status).filter(Boolean))]);
